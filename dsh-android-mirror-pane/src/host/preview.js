@@ -56,6 +56,15 @@ const LIST_TIMEOUT_MS = 120_000
 /** 队列历史的保留条数（不含正在排队的任务与当前批次）。 */
 const MAX_JOB_HISTORY = 20
 
+/**
+ * 工具侧「按需重扫」的节流窗口。
+ *
+ * 模型排查一个问题时常连着调几个 preview 工具，而一次重扫要为每个模块拉一次
+ * 子进程（无 flavors 走 CLI，1 秒级/模块）。30 秒内重复请求直接复用上一次结果，
+ * 既不让工具打空转，也不至于让「我刚写的 preview」等太久才能看见。
+ */
+const REFRESH_THROTTLE_MS = 30_000
+
 /** 批次记录的保留条数：面板只需要看最近几批，太老的历史没有意义。 */
 const MAX_BATCH_HISTORY = 8
 
@@ -533,6 +542,10 @@ export class PreviewService {
   #trimming = undefined
   #studioProbe = { at: 0, value: undefined }
   #scan = { running: false, startedAt: 0, finishedAt: 0, error: undefined, cliAvailable: undefined }
+  /** 磁盘索引的写入时间：进程重启后「这份清单多旧」的唯一线索。 */
+  #indexedAt = 0
+  /** 项目根是否真的是安卓工程（有 gradlew / settings.gradle）。 */
+  #isAndroidProject = false
 
   /**
    * @param {{
@@ -572,6 +585,12 @@ export class PreviewService {
       }
     }
     this.#projectRoot = root ?? resolve(candidates[0] ?? process.cwd())
+    /* 记下「这个根到底是不是安卓工程」。
+       不记的话，落在一个普通目录（比如 DSH 的 profile 目录）时，一切表现与
+       「安卓项目但还没扫过」完全一样：空索引、能扫、扫完还是空。于是工具只能
+       一遍遍说「可能自动发现没认出模块，再扫一次」——而真相是这个目录压根不是
+       安卓项目。分辨这两件事不需要扫描，只需要看一眼有没有 gradlew。 */
+    this.#isAndroidProject = looksLikeAndroidProject(this.#projectRoot)
 
     /* 模块来源三级优先：配置 > 自动发现 > 内置兜底。
        只有「配置里明确给了」才算锁定，空数组与不传都视为没配。 */
@@ -614,9 +633,15 @@ export class PreviewService {
   /**
    * 当前有 preview 的模块列表。
    *
-   * 优先用索引里实际存在的模块——自动发现之后，这才是真相；
-   * 索引为空（还没扫过）时才退回「将要扫描」的模块列表，
-   * 否则新仓库在首屏会显示一串根本不含 preview 的内置模块名。
+   * 三档，按「知道得多准」排：
+   * 1. 索引里有条目 → 索引里实际出现过的模块，这是真相；
+   * 2. 扫过但一条都没有 → 那次扫描处理的模块，至少说明扫过哪些；
+   * 3. 从没扫过 → 只有显式配置时才敢报模块名，否则**返回空**。
+   *
+   * 第 3 档以前会退回 `#modules`（没配置时就是 `DEFAULT_MODULES` 里那五个
+   * 写死的路径）。那让「索引是空的、还没扫过」在工具输出里伪装成
+   * 「这个项目只有这五个模块」——排查时会被带到一个完全错误的方向上。
+   * 空列表配一句「还没扫描」，比一串看起来很确定的假模块名安全得多。
    */
   get modules() {
     if (this.#entries.size > 0) {
@@ -628,9 +653,8 @@ export class PreviewService {
       for (const module of seen) if (!ordered.includes(module)) ordered.push(module)
       return ordered
     }
-    return this.#scannedModules.length > 0
-      ? this.#scannedModules.map((target) => target.path)
-      : [...this.#modules]
+    if (this.#scannedModules.length > 0) return this.#scannedModules.map((target) => target.path)
+    return this.#configuredModules === undefined ? [] : [...this.#configuredModules]
   }
 
   /** 仓库短名，面板顶部显示「当前仓库」用。 */
@@ -643,7 +667,7 @@ export class PreviewService {
     return {
       running: this.#scan.running,
       startedAt: this.#scan.startedAt || undefined,
-      finishedAt: this.#scan.finishedAt || undefined,
+      finishedAt: this.#scan.finishedAt || this.#indexedAt || undefined,
       error: this.#scan.error,
       cliAvailable: this.#scan.cliAvailable,
       /* 发现阶段的摘要：哪些模块被扫了、为什么跳过、用了配置还是自动发现。 */
@@ -669,6 +693,14 @@ export class PreviewService {
         if (typeof entry.key !== 'string' || typeof entry.fqn !== 'string') continue
         this.#entries.set(entry.key, entry)
       }
+      /* 磁盘索引的写入时间，是「这份清单什么时候生成的」最可靠的记录。
+         `#scan.finishedAt` 只描述**本进程内**有没有扫过：进程一重启，索引
+         明明是从磁盘加载的、79 条都在，`finishedAt` 却还是空的——拿它当
+         「扫描时间」会把「索引是昨天扫的」说成「从未扫描过」，正是这次要修的
+         那类谎报。所以加载时把它记下来，`scanState` 优先报 `#scan.finishedAt`，
+         没有就退回这个值。 */
+      const updatedAt = Number(parsed.updatedAt)
+      if (Number.isFinite(updatedAt) && updatedAt > 0) this.#indexedAt = updatedAt
     } catch {
       /* 没有索引、或是被截断的坏文件：从空开始。 */
     }
@@ -1050,6 +1082,9 @@ export class PreviewService {
     return {
       projectRoot: this.#projectRoot,
       repoLabel: repoLabel(this.#projectRoot),
+      /* 让工具能区分「不是安卓项目」与「是安卓项目但索引空」——
+         这两者的下一步动作完全不同（换目录 vs 刷新索引）。 */
+      isAndroidProject: this.#isAndroidProject,
       modules: this.modules,
       entries,
       counts: {
@@ -1222,6 +1257,57 @@ export class PreviewService {
       await this.#save()
     }
     return this.list()
+  }
+
+  /**
+   * 按需重扫：给 agent 侧的工具有一条「把索引刷新一下」的路。
+   *
+   * 为什么需要这一层而不是让工具直接调 `reconcile()`：`reconcile()` 每模块
+   * 都要拉一次子进程（无 flavors 走 `preview list`，faster 也要 1 秒级）。
+   * 模型排查时很容易连续调几次工具（list → render → 再 list），每次都全量
+   * 重扫会把面板的反扫按钮拖成秒级卡顿。所以这里加两道闸：
+   *
+   * 1. **在跑就等**：正扫着的时候不并发起第二次，直接共享这一次的结果；
+   * 2. **刚扫过就跳过**：`minIntervalMs` 内已经扫完一次，就认为索引够新。
+   *
+   * 跳过时要**明说**为什么跳过，否则调用方会以为「我刷新了但什么都没有」。
+   *
+   * @param {{ minIntervalMs?: number, force?: boolean }} [options]
+   * @returns {Promise<{ skipped: boolean, finishedAt?: number, scan?: object }>}
+   */
+  async refreshIndex(options = {}) {
+    await this.#load()
+    const minIntervalMs = Number.isFinite(options.minIntervalMs) ? options.minIntervalMs : REFRESH_THROTTLE_MS
+    const force = options.force === true
+    const last = this.#scan.finishedAt
+    if (!force && last > 0 && Date.now() - last < minIntervalMs) {
+      return { skipped: true, finishedAt: last, scan: this.scanState }
+    }
+    const before = this.#scan.finishedAt
+    const listing = await this.reconcile()
+    /* reconcile 里 `#scan.running` 已经被别处占用时会直接返回 list()，
+       那种情况下什么都没扫，不能对调用方谎报「已刷新」。 */
+    const scanned = this.#scan.finishedAt !== before
+    return {
+      skipped: !scanned,
+      ...(scanned ? { finishedAt: this.#scan.finishedAt } : { finishedAt: before || undefined }),
+      scan: this.scanState,
+      entryCount: Array.isArray(listing?.entries) ? listing.entries.length : undefined,
+    }
+  }
+
+  /**
+   * 仅供测试：伪造「上次扫描完成于某时刻」。
+   *
+   * `scan.finishedAt` 是私有状态，只有真跑一次 `reconcile()` 才会变，
+   * 而单测不能真拉 Gradle。用这个方法把节流窗口摆到想要的相对位置上，
+   * 才能在不跑子进程的前提下验证节流与 force 分支。
+   *
+   * @param {number} at - 毫秒时间戳；传 0 表示「从未扫过」。
+   * @returns {void}
+   */
+  __setScanFinishedAtForTest(at) {
+    this.#scan = { ...this.#scan, finishedAt: Number(at) || 0 }
   }
 
   /**

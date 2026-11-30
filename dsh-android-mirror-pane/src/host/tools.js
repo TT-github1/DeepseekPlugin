@@ -29,6 +29,17 @@ import { readFile } from 'node:fs/promises'
 
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { capturePng, injectAction, screenSize, listDevices, SERIAL_PATTERN } from './adb.js'
+import {
+  PREVIEW_CANDIDATE_LIMIT,
+  describeEmptyIndex,
+  describeIndexAge,
+  describeKnownModules,
+  matchPreviewEntry,
+  previewEntriesOf,
+  previewLine,
+  resolveModuleFilter,
+  resolvePreviewWithRescan,
+} from './preview-lookup.js'
 
 /** 截图存储目录：放在 DSH home 下，重启后仍可回看。 */
 const SHOT_DIR = 'android-mirror-pane/shots'
@@ -41,9 +52,6 @@ const PREVIEW_RENDER_TIMEOUT_MS = 60_000
 
 /** 轮询渲染任务的间隔。 */
 const PREVIEW_POLL_MS = 400
-
-/** 名称没匹配上或有歧义时，最多列多少条候选。 */
-const PREVIEW_CANDIDATE_LIMIT = 8
 
 /** 状态标记：一眼区分已渲染、源码已变、从未渲染、渲染失败。 */
 const PREVIEW_STATUS_MARKS = { fresh: '✓', stale: '~', never: '·', error: '✗' }
@@ -83,85 +91,6 @@ function sessionIdOf(exec) {
     if (typeof candidate === 'string' && candidate.length > 0) return candidate
   }
   return undefined
-}
-
-/**
- * 把用户写的模块名对到索引里真实的模块路径。
- *
- * 用户常写 `feature/sleep` 而真实路径是 `feature/sleep/impl`，所以精确匹配
- * 之外还做前缀、包含两档；多义就报错让调用方写全，不要瞎猜一个。
- *
- * @param {string[]} modules - 索引里的模块列表。
- * @param {string} wanted - 用户传入的模块名。
- * @returns {{ module?: string, candidates: string[] }}
- */
-function resolveModuleFilter(modules, wanted) {
-  const normalized = wanted.trim().replace(/^\.?\//, '').replace(/\/+$/, '')
-  if (normalized.length === 0) return { candidates: [] }
-  if (modules.includes(normalized)) return { module: normalized, candidates: [] }
-  const prefixed = modules.filter((module) => module.startsWith(`${normalized}/`) || normalized.startsWith(`${module}/`))
-  if (prefixed.length === 1) return { module: prefixed[0], candidates: [] }
-  if (prefixed.length > 1) return { candidates: prefixed }
-  const loose = modules.filter((module) => module.includes(normalized))
-  if (loose.length === 1) return { module: loose[0], candidates: [] }
-  if (loose.length > 1) return { candidates: loose }
-  return { candidates: [] }
-}
-
-/**
- * 按从严到宽的顺序把一个名字对到唯一的 preview。
- *
- * 档位依次是：key → fqn → previewId（函数名）→ title → 后缀 → 包含。
- * 每一档内部只看「命中几个」：恰好一个才算成功，多个就把候选原样交回去，
- * 由调用方拼一条能让模型重试的错误——猜一个渲染出来错的屏比报错糟得多。
- *
- * @param {object[]} entries - `PreviewService.list()` 返回的条目。
- * @param {string} name - 用户传入的名字。
- * @returns {{ kind: 'match', entry: object } | { kind: 'ambiguous', candidates: object[] } | { kind: 'none', candidates: object[] }}
- */
-function matchPreviewEntry(entries, name) {
-  const wanted = name.trim()
-  if (wanted.length === 0) return { kind: 'none', candidates: [] }
-  const needle = wanted.toLowerCase()
-  /* 索引里这四项理应都在，但历史上换过版本，缺字段不该让整个工具抛错。 */
-  const field = (entry, key) => (typeof entry?.[key] === 'string' ? entry[key] : '')
-  const lower = (entry, key) => field(entry, key).toLowerCase()
-  const tiers = [
-    (entry) => field(entry, 'key') === wanted,
-    (entry) => field(entry, 'fqn') === wanted,
-    (entry) => lower(entry, 'key') === needle || lower(entry, 'fqn') === needle,
-    (entry) => field(entry, 'previewId') === wanted,
-    (entry) => lower(entry, 'previewId') === needle,
-    (entry) => lower(entry, 'title') === needle,
-    (entry) => field(entry, 'fqn').endsWith(`.${wanted}`) || field(entry, 'key').endsWith(`::${wanted}`),
-    (entry) => lower(entry, 'fqn').endsWith(`.${needle}`) || lower(entry, 'key').endsWith(`::${needle}`),
-    (entry) => ['key', 'fqn', 'previewId', 'title'].some((key) => field(entry, key).includes(wanted)),
-    (entry) => ['key', 'fqn', 'previewId', 'title'].some((key) => lower(entry, key).includes(needle)),
-  ]
-  for (const tier of tiers) {
-    const hits = entries.filter(tier)
-    if (hits.length === 1) return { kind: 'match', entry: hits[0] }
-    if (hits.length > 1) return { kind: 'ambiguous', candidates: hits }
-  }
-  /* 完全没命中：按词重叠给几条「你可能想找的」，别让模型对着空结果猜。 */
-  const words = needle.split(/[^a-z0-9]+/).filter((word) => word.length > 1)
-  const scored = entries
-    .map((entry) => {
-      const haystack = `${field(entry, 'key')} ${field(entry, 'title')} ${field(entry, 'previewId')}`.toLowerCase()
-      return { entry, score: words.filter((word) => haystack.includes(word)).length }
-    })
-    .filter((item) => item.score > 0)
-    .sort((a, b) => b.score - a.score)
-  return { kind: 'none', candidates: scored.slice(0, PREVIEW_CANDIDATE_LIMIT).map((item) => item.entry) }
-}
-
-/**
- * 把一条 preview 压成一行，供错误信息与列表展示。
- * @param {object} entry
- * @returns {string}
- */
-function previewLine(entry) {
-  return `${entry.key}（${entry.title}）`
 }
 
 /**
@@ -610,9 +539,10 @@ export function registerTools(ctx, deps) {
   ctx.effect(() => ctx.tools.register(defineTool({
     name: 'android_preview_list',
     description: [
-      '列出当前安卓项目里所有 Compose `@Preview`（含每个的渲染状态），**只读索引，不会触发渲染**。',
+      '列出当前安卓项目里所有 Compose `@Preview`（含每个的渲染状态），**不会触发渲染**。',
       '想知道「这个仓库有哪些界面可以看」、或渲染前先确认某个 preview 叫什么时用它；',
       '要看到画面本身请用 android_preview_render。',
+      '**新建或改名了 @Preview 之后必须带 refresh=true**：索引是扫描出来的快照，不会自动发现新写的 preview，不带 refresh 会查不到它。',
       '状态标记：✓ 已渲染可直接看，~ 源码已变需要重渲染，· 从未渲染，✗ 上次渲染失败。',
       '数目多时传 module 收窄（如 `feature/sleep/impl`，也接受 `feature/sleep` 这种前缀）。',
     ].join(' '),
@@ -624,6 +554,10 @@ export function registerTools(ctx, deps) {
       staleOnly: {
         type: 'boolean',
         description: '只列「源码已变」（stale）和「从未渲染」（never）的，用来挑出该重渲染的那些。默认 false 列全部。',
+      },
+      refresh: {
+        type: 'boolean',
+        description: '先重扫一遍 @Preview 清单再列。刚写了或改了 @Preview、或怀疑索引陈旧时传 true。要跑 Gradle 侧扫描，比纯读索引慢（秒级）；30 秒内重复传 true 会复用上次结果。',
       },
     },
     output: {
@@ -645,6 +579,8 @@ export function registerTools(ctx, deps) {
               error: { type: 'integer' },
             },
           },
+          refreshed: { type: 'boolean', description: '本次是否真的重扫了索引；false 表示复用了最近一次扫描结果。' },
+          scanFinishedAt: { type: 'integer', description: '索引上次扫描完成的毫秒时间戳。' },
           text: { type: 'string', required: true, description: '给模型看的紧凑清单，按模块分组。' },
         },
       },
@@ -653,11 +589,22 @@ export function registerTools(ctx, deps) {
     isConcurrencySafe: () => true,
     async execute(args, exec) {
       const svc = await requirePreviewService(exec)
+      /* refresh=true 是「我刚写了 preview，让我看见它」的唯一入口，
+         必须在 list() 之前发生——list() 只读快照，不负责发现新条目。 */
+      let refreshNote = ''
+      let refreshed = false
+      let scanFinishedAt
+      if (args.refresh === true) {
+        const outcome = await svc.refreshIndex()
+        refreshed = outcome.skipped !== true
+        scanFinishedAt = outcome.finishedAt
+        refreshNote = refreshed
+          ? '已重扫索引。'
+          : '索引刚刚扫过（30 秒内），这次复用了上次的扫描结果，没有重新扫描。'
+      }
       const listing = await svc.list()
-      /* 索引文件是磁盘上的 JSON，损坏或被旧版本写坏时可能混进 null 之类的东西：
-         先过滤成「真条目」，否则下面读 entry.module 会直接把工具搞崩。 */
-      const all = (Array.isArray(listing?.entries) ? listing.entries : [])
-        .filter((entry) => entry !== null && typeof entry === 'object' && typeof entry.key === 'string')
+      if (args.refresh !== true) scanFinishedAt = Number(listing?.scan?.finishedAt) || undefined
+      const all = previewEntriesOf(listing)
       /* modules 正常由索引给出；万一为空，就从条目里推一遍，免得模块过滤永远匹配不上。 */
       const declaredModules = Array.isArray(listing?.modules) ? listing.modules.filter((item) => typeof item === 'string') : []
       const modules = declaredModules.length > 0
@@ -670,7 +617,7 @@ export function registerTools(ctx, deps) {
         const resolved = resolveModuleFilter(modules, args.module)
         if (resolved.module === undefined) {
           throw new Error(resolved.candidates.length === 0
-            ? `没有模块叫「${args.module}」。当前项目的模块是：${modules.join('、') || '（索引为空，可能还没扫描过）'}`
+            ? `没有模块叫「${args.module}」。${describeKnownModules(modules, listing)}`
             : `模块名「${args.module}」不唯一，可能是：${resolved.candidates.join('、')}。请写全其中的一个。`)
         }
         scoped = all.filter((entry) => entry.module === resolved.module)
@@ -681,13 +628,15 @@ export function registerTools(ctx, deps) {
 
       if (scoped.length === 0) {
         const reason = all.length === 0
-          ? `${listing?.projectRoot ?? '当前目录'} 里还没有任何 @Preview 记录：要么项目里确实没有 @Preview，要么索引还没扫描过（在预览面板点一次「刷新索引」）。`
+          ? describeEmptyIndex(listing)
           : '按当前条件没筛到 preview，去掉 module 或 staleOnly 再试。'
         return {
           projectRoot: String(listing?.projectRoot ?? ''),
           total: 0,
           shown: 0,
           counts: { fresh: 0, stale: 0, never: 0, error: 0 },
+          refreshed,
+          ...(scanFinishedAt === undefined ? {} : { scanFinishedAt }),
           text: reason,
         }
       }
@@ -713,6 +662,8 @@ export function registerTools(ctx, deps) {
       lines.push(`${listing?.repoLabel ?? '安卓项目'} · ${String(listing?.projectRoot ?? '（未识别项目根）')}`)
       lines.push(`共 ${scoped.length} 个 preview：`
         + `${counts.fresh} 已渲染 · ${counts.stale} 源码已变 · ${counts.never} 从未渲染 · ${counts.error} 失败`)
+      /* 索引有多旧必须出现在正文里：模型判断「查不到是不是因为没扫」全靠这一句。 */
+      lines.push(describeIndexAge(listing) + (refreshNote.length > 0 ? `。${refreshNote}` : '。'))
       let shown = 0
       for (const [module, bucket] of groups) {
         lines.push('')
@@ -745,6 +696,8 @@ export function registerTools(ctx, deps) {
         total: scoped.length,
         shown,
         counts,
+        refreshed,
+        ...(scanFinishedAt === undefined ? {} : { scanFinishedAt }),
         text: lines.join('\n'),
       }
     },
@@ -818,28 +771,35 @@ export function registerTools(ctx, deps) {
     isConcurrencySafe: () => false,
     async execute(args, exec) {
       const svc = await requirePreviewService(exec)
-      const listing = await svc.list()
-      /* 与 list 工具同样的理由：索引是磁盘上的 JSON，先滤掉坏条目再匹配。 */
-      const entries = (Array.isArray(listing?.entries) ? listing.entries : [])
-        .filter((entry) => entry !== null && typeof entry === 'object' && typeof entry.key === 'string')
+      const wanted = String(args.name ?? '')
+      /* 落空时先重扫再报错：刚写的 @Preview 不在索引里是常态，而这正是
+         模型最常遇到的场景。以前直接报「没有匹配到」并提示「先用
+         android_preview_list 看」——那个工具读的是同一份旧快照，于是原地打转。 */
+      const { matched, listing, entries, rescanned } = await resolvePreviewWithRescan(svc, wanted)
       if (entries.length === 0) {
-        throw new Error(`当前项目（${listing?.projectRoot ?? '未知目录'}）里没有任何 @Preview 记录，所以没有可渲染的东西。如果项目里确实有 @Preview，请先在预览面板点一次「刷新索引」再重试。`)
+        /* describeEmptyIndex 自己会带上项目根与「一条都没有」的说明，
+           这里不要在前面再拼一遍同样的句子。 */
+        throw new Error(`${describeEmptyIndex(listing)}因此没有可渲染的东西。`)
       }
 
-      const matched = matchPreviewEntry(entries, String(args.name ?? ''))
       if (matched.kind === 'ambiguous') {
         /* 歧义不要猜：渲染错的界面比报错更费时间。把候选连 key 一起给出去。 */
         throw new Error([
-          `名字「${args.name}」匹配到 ${matched.candidates.length} 个 preview，请改用一个更具体的 name（可以直接抄下面的 key）：`,
+          `名字「${wanted}」匹配到 ${matched.candidates.length} 个 preview，请改用一个更具体的 name（可以直接抄下面的 key）：`,
           ...matched.candidates.slice(0, PREVIEW_CANDIDATE_LIMIT).map((entry) => `  - ${previewLine(entry)}`),
         ].join('\n'))
       }
       if (matched.kind === 'none') {
+        /* 走到这里说明「重扫过了仍然没有」——这才是真的不存在。
+           错误信息必须说清这一点，否则模型会继续怀疑名字抄错了。 */
+        const age = describeIndexAge(listing)
         const hint = matched.candidates.length === 0
-          ? '先用 android_preview_list 看有哪些 preview。'
-          : '你是不是想找：\n'
+          ? (rescanned
+            ? `已重扫索引（${age}）并重试过，仍然没有它——所以这个 preview 现在确实不在索引里。可能的原因：函数上还没有 @Preview 注解、注解写在了没被扫描的源码集里、或这个模块没被自动发现。先用 android_preview_list（带 refresh=true）确认索引里有哪些模块和 preview。`
+            : `重扫索引没有完成（${age}），所以这不代表它不存在。稍后重试，或先用 android_preview_list（带 refresh=true）手动刷新索引。`)
+          : `${rescanned ? '已重扫索引并重试，仍然没有精确匹配。' : ''}你是不是想找：\n`
             + matched.candidates.map((entry) => `  - ${previewLine(entry)}`).join('\n')
-        throw new Error(`没有匹配到名字为「${args.name}」的 preview。${hint}`)
+        throw new Error(`没有匹配到名字为「${wanted}」的 preview。${hint}`)
       }
 
       const entry = matched.entry

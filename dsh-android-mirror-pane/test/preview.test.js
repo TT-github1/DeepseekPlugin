@@ -448,3 +448,81 @@ test('modules 在索引为空时退回待扫列表，有索引时反映真实模
   assert.deepEqual(svc.modules, ['feature/builtin'])
   svc.dispose()
 })
+
+test('没配置模块且从未扫描时 modules 为空，不再冒充内置路径', () => {
+  /* 以前这里会退回 DEFAULT_MODULES 里写死的五个路径（feature/sleep/impl 等），
+     于是在一个完全不同的仓库里，工具输出会理直气壮地说「当前项目的模块是
+     feature/sleep/impl…」——把「索引还没扫过」伪装成「项目只有这五个模块」。
+     排查时这比空数组有害得多：空数组会让人去刷新，假模块名会让人去改模块名。 */
+  const svc = new PreviewService({
+    projectRoot: '/nonexistent/repo',
+    logger: { info() {}, warn() {} },
+  })
+  assert.deepEqual(svc.modules, [])
+  svc.dispose()
+})
+
+test('refreshIndex 在节流窗口内复用上次结果，并如实说明跳过了', async () => {
+  const svc = new PreviewService({
+    projectRoot: '/nonexistent/repo',
+    logger: { info() {}, warn() {} },
+  })
+  /* 伪造一次「刚刚扫完」的状态：节流窗口内不该再起子进程。 */
+  svc.__setScanFinishedAtForTest(Date.now())
+  const outcome = await svc.refreshIndex()
+  assert.equal(outcome.skipped, true)
+  assert.equal(typeof outcome.finishedAt, 'number')
+  svc.dispose()
+})
+
+test('refreshIndex 在 forced 时无视节流窗口', async () => {
+  const svc = new PreviewService({
+    projectRoot: '/nonexistent/repo',
+    logger: { info() {}, warn() {} },
+  })
+  svc.__setScanFinishedAtForTest(Date.now())
+  /* force 必须真的往下走；项目根不存在时 reconcile 会跑完但扫到 0 个模块，
+     这里只断言「没有因为节流被短路」，不断言扫描结果。 */
+  const outcome = await svc.refreshIndex({ force: true })
+  assert.equal(outcome.skipped === true && outcome.finishedAt === undefined, false)
+  svc.dispose()
+})
+
+test('进程重启后索引时间回落到磁盘 updatedAt，而不是谎报「从未扫描」', async () => {
+  /* 真实踩到的一条：新进程从磁盘加载了 79 条索引，`#scan.finishedAt` 却是空的
+     （它只描述「本进程扫过没有」）。如果拿它当「清单多旧」，工具会对着一份
+     昨天的索引说「从未扫描过」，把「去看旧清单」和「去刷新」这两件完全不同的事
+     混成一条错误建议。 */
+  const cacheDir = await mkdtemp(join(tmpdir(), 'damp-idx-'))
+  try {
+    const written = 1796018892296
+    await writeFile(join(cacheDir, 'index.json'), JSON.stringify({
+      version: 1,
+      updatedAt: written,
+      projectRoot: '/nonexistent/repo',
+      entries: {
+        'feature/demo::com.demo.DemoScreenKt.DemoPreview': {
+          key: 'feature/demo::com.demo.DemoScreenKt.DemoPreview',
+          module: 'feature/demo',
+          fqn: 'com.demo.DemoScreenKt.DemoPreview',
+          previewId: 'DemoPreview',
+          title: 'Demo',
+        },
+      },
+    }), 'utf8')
+
+    const svc = new PreviewService({
+      projectRoot: '/nonexistent/repo',
+      cacheDir,
+      logger: { info() {}, warn() {} },
+    })
+    const listing = await svc.list()
+    assert.equal(listing.entries.length, 1, '应当从磁盘加载到条目')
+    assert.equal(listing.scan.finishedAt, written, '索引时间应当回落到磁盘 updatedAt')
+    /* 有索引就不该再退回内置模块名。 */
+    assert.deepEqual(listing.modules, ['feature/demo'])
+    svc.dispose()
+  } finally {
+    await rm(cacheDir, { recursive: true, force: true })
+  }
+})
