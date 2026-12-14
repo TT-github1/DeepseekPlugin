@@ -10,6 +10,7 @@
 | `dsh-plugin-usage-cost/` | `dsh-plugin-usage-cost` | 输入框 dock 上实时显示 token 用量与估算花费 |
 | `dsh-android-mirror-pane/` | `dsh-android-mirror-pane` | 右侧栏 Android 面板：真机投屏操控 + Compose `@Preview` 预览 |
 | `dsh-prompt-bank/` | `dsh-prompt-bank` | 输入框左侧提示词库，点一下插入草稿 |
+| [dsh-pixel-restore/](dsh-pixel-restore/) | `dsh-pixel-restore` | 像素画网格检测、对比、透明 PNG 和批量 ZIP 导出（无运行依赖） |
 | `quick-explain/` | `@local/quick-explain` | 选中文本右键就地解释 |
 
 ## dsh-android-mirror-pane
@@ -75,6 +76,7 @@ done
     "dsh-plugin-usage-cost": "file:/Users/<你>/Repository/DeepseekPlugin/dsh-plugin-usage-cost",
     "dsh-android-mirror-pane": "file:/Users/<你>/Repository/DeepseekPlugin/dsh-android-mirror-pane",
     "dsh-prompt-bank": "file:/Users/<你>/Repository/DeepseekPlugin/dsh-prompt-bank",
+    "dsh-pixel-restore": "link:/Users/<你>/Repository/DeepseekPlugin/dsh-pixel-restore",
     "@local/quick-explain": "link:/Users/<你>/Repository/DeepseekPlugin/quick-explain"
   },
   "dsh": {
@@ -85,6 +87,7 @@ done
         "dsh-plugin-usage-cost",
         "dsh-android-mirror-pane",
         "dsh-prompt-bank",
+        "dsh-pixel-restore",
         "@local/quick-explain"
       ]
     }
