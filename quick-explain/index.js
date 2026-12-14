@@ -232,6 +232,7 @@ function appendHistory(record) {
  */
 async function streamExplanation({ llm, agentDefaultModel }, input, signal, onDelta) {
   const selection = agentDefaultModel.currentSelection()
+  if (!selection?.model || !selection?.provider) throw new Error('请先在 DSH 中选择可用的默认模型。')
   // A prepared call validates that dispatch restates its exact controls, and it
   // materializes any adapter default (such as a model's default reasoning
   // effort). Reusing its resolved config is the only way to guarantee that.

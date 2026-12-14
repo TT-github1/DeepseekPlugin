@@ -6,8 +6,7 @@
  * session last used, so the price follows the real model) and `sessionStats`
  * (turns, steps, decode throughput, for the panel's timing line).
  *
- * The shipped stats cell (`id: 'stats'`) is replaced with an empty component so
- * the built-in token pill does not duplicate this one.
+ * DSH 0.3 separates usage and activity. Keep activity and replace just the token readout.
  *
  * Prices are DeepSeek's published CNY list prices (元 per 1M tokens). Peak hours
  * are Beijing time, Monday–Friday 09:00–12:00 and 14:00–18:00; everything else,
@@ -135,7 +134,7 @@ window.__ModuleLoader__.load({
     }
 
     function UsageCostDock(props) {
-      const usage = props.useProjection('tokenUsage') || EMPTY_USAGE
+      const usage = { ...EMPTY_USAGE, ...props.useProjection('tokenUsage') }
       const selection = props.useProjection('modelSelection')
       const stats = props.useProjection('sessionStats')
       const [open, setOpen] = React.useState(false)
@@ -320,11 +319,6 @@ window.__ModuleLoader__.load({
       return React.createElement('span', { ref: rootRef, className: 'dshuc-dock' }, pill, overlay)
     }
 
-    /** Replaces the shipped stats cell so its token pill does not duplicate ours. */
-    function EmptyStatsCell() {
-      return null
-    }
-
     function apply(ctx) {
       ctx.effect(() => {
         const style = document.createElement('style')
@@ -338,19 +332,10 @@ window.__ModuleLoader__.load({
         ctx.slots.register(
           {
             name: 'conversation.composer.dock',
-            id: 'stats',
-            order: 0,
-          },
-          EmptyStatsCell,
-        ),
-      )
-
-      ctx.slots.inject('conversation.composer.dock', () =>
-        ctx.slots.register(
-          {
-            name: 'conversation.composer.dock',
-            id: 'usage-cost',
-            order: 5,
+            id: 'usage',
+            // Lower priority numbers win when two entries share a list id.
+            priority: -10,
+            order: 1,
           },
           UsageCostDock,
         ),

@@ -1,6 +1,6 @@
 {
   "name": "dsh-plugin-usage-cost",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "private": true,
   "description": "Live session token usage and estimated cost readout for DeepSeek Harness",
   "type": "module",
@@ -16,7 +16,10 @@
       "patch": "./cordis.patch.yml"
     },
     "client": {
-      "platform": "web"
+      "platform": "web",
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-chat"
+      ]
     }
   },
   "files": [

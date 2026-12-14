@@ -37,30 +37,11 @@ DeepSeek 官网人民币价目（元 / 百万 tokens），空闲 / 高峰两档�
 
 ## 和内置统计的关系
 
-内置的 `conversation.composer.dock` 统计胶囊（`id: 'stats'`）被本插件用同 id 的空组件覆盖了，所以不会再出现两个 token 读数。轮次/步数/速度被挪进了本插件的面板。
+DSH 0.3 的输入栏将活动统计和用量分开。插件使用 usage 插槽显示费用和 token，保留内置 activity 的轮次与速度。
 
-如果哪天内置槽位不再支持按 id 覆盖，重启后会看到两个读数——把 `apply()` 里第一段 `ctx.slots.register(... id: 'stats' ...)` 删掉即可恢复原状。
+## 安装与卸载
 
-## 安装状态
-
-已经装进桌面版的 `desktop` profile：
-
-- 包软链到 `~/.dsh/profiles/node_modules/dsh-plugin-usage-cost`
-- `~/.dsh/profiles/desktop/package.json` 的 `dsh.profile.bundles` 加入了 `dsh-plugin-usage-cost`
-- 同文件 `dependencies` 加了 `file:` 指向本目录
-- 原文件备份在 `~/.dsh/profiles/desktop/package.json.bak-usage-cost`
-
-改了 `lib/client.js` 之后需要**重启应用**（客户端 bundle 的版本在宿主启动时登记，页面刷新不一定拿到新内容）。
-
-## 卸载
-
-```sh
-cd ~/.dsh/profiles/desktop
-cp package.json.bak-usage-cost package.json
-rm ~/.dsh/profiles/node_modules/dsh-plugin-usage-cost
-```
-
-然后重启应用。
+按仓库 README 在桌面 profile 中加入本包。卸载时仅从 dependencies 和 dsh.profile.bundles 移除本包，保留其他插件的设置。同步依赖后重启桌面应用。
 
 ## 结构
 
@@ -78,4 +59,3 @@ lib/client.js       浏览器半侧：__ModuleLoader__ + React，挂在 conversa
 - 费用按**当前时段**单价乘累计 token；跨高峰/空闲边界的会话会有偏差。
 - 高峰判定不含中国法定节假日。
 - 一个会话中途换过模型时，整段历史都按当前模型计价（投影只给最近一次）。
-- 面板里不再有内置的「时间与速度」对话框，对应信息合并进了 meta 行。

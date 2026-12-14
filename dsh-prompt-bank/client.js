@@ -264,9 +264,7 @@ window.__ModuleLoader__.load({
       const getSnapshot = React.useCallback(() => form.getSnapshot(), [form])
       const snapshot = React.useSyncExternalStore(subscribe, getSnapshot)
 
-      const rawValue = snapshot !== undefined && snapshot !== null && typeof snapshot.value === 'object'
-        ? snapshot.value[FIELD]
-        : undefined
+      const rawValue = snapshot?.value?.[FIELD]
       const items = React.useMemo(() => sortItems(parseLibrary(rawValue)), [rawValue])
 
       // 宿主还没把本条目投影进设置文档时，value 是 undefined——此时显示「空库」会
@@ -348,7 +346,8 @@ window.__ModuleLoader__.load({
           }
           let ok = false
           try {
-            ok = inputActions.insertText(text, span === null ? undefined : span)
+            // DSH 0.3 checks span.draftRev before insertion. Never pass a missing span.
+            ok = span != null && inputActions.insertText(text, span)
           } catch {
             ok = false
           }
@@ -374,7 +373,7 @@ window.__ModuleLoader__.load({
         }
         let ok = false
         try {
-          ok = inputActions.insertText(pendingText, span)
+          ok = span != null && inputActions.insertText(pendingText, span)
         } catch {
           ok = false
         }

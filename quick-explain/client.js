@@ -551,6 +551,7 @@ window.__ModuleLoader__.load({
               // a right-click on empty space keeps its ordinary behaviour.
               if (request.trigger !== 'contextmenu') return;
               if (request.readText() === null) return;
+              request.preventDefault?.();
               request.open();
             }
           });
