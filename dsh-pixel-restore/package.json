@@ -1,0 +1,14 @@
+{
+  "name": "dsh-pixel-restore",
+  "version": "1.0.4",
+  "description": "像素还原 · 本地检测像素网格、整理调色板、批量导出 PNG",
+  "type": "module",
+  "main": "./index.js",
+  "exports": { ".": "./index.js", "./client": "./client.js", "./icon": "./icon.svg", "./package.json": "./package.json" },
+  "scripts": { "test": "node --test" },
+  "files": ["index.js","client.js","icon.svg","cordis.patch.yml","preview.html"],
+  "dsh": {
+    "bundle": { "patch": "./cordis.patch.yml" },
+    "client": { "platform": "web", "immediately": true, "inject": ["@deepseek-ai/dsh-client-ui-sidebar-right"] }
+  }
+}

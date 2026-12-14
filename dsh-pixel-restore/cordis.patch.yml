@@ -1,0 +1,4 @@
+- insert:
+    - id: dsh-pixel-restore
+      name: dsh-pixel-restore
+      config: {}

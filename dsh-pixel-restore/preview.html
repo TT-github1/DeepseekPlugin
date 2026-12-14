@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="zh-CN">
+  <meta charset="utf-8" /><meta
+    name="viewport"
+    content="width=device-width"
+  /><title>像素还原</title>
+  <body style="background: #202625">
+    <button onclick="studio()">打开像素还原</button>
+    <script>
+      window.__ModuleLoader__ = {
+        load(m) {
+          window.studio = m.factory(() => ({}))._internals.openStudio
+          studio()
+        },
+      }
+    </script>
+    <script src="./client.js"></script>
+  </body>
+</html>
