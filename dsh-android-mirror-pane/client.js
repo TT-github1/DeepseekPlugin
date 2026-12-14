@@ -22,6 +22,12 @@ if (window.__DAMP_LOADED__ !== true) {
 
         const ID = 'dsh-android-mirror-pane' // ui-copy-ignore
         const NS = 'android-mirror' // ui-copy-ignore
+        // DSH 0.3 renders a React icon component in the right-pane guide.
+        const DeviceIcon = ({ size = 18 } = {}) => h('svg', {
+          width: size, height: size, viewBox: '0 0 24 24', 'aria-hidden': true,
+          fill: 'none', stroke: 'currentColor', strokeWidth: 1.7, strokeLinecap: 'round',
+        }, h('rect', { x: 5, y: 2, width: 14, height: 20, rx: 3 }),
+           h('path', { d: 'M10 5h4M11 19h2' }))
         const KIND = 'android-mirror' // ui-copy-ignore
         const SLOT = 'sidebar.right.pane.tab'
         const TITLE_SLOT = 'sidebar.right.pane.tab.title'
@@ -2645,11 +2651,12 @@ if (window.__DAMP_LOADED__ !== true) {
                     id: KIND, // ui-copy-ignore
                     kind: KIND, // ui-copy-ignore
                     title: () => L('type.label'),
+                    icon: DeviceIcon,
                     guide: [{
                       order: 45,
                       title: () => L('type.label'),
                       description: () => L('type.hint'),
-                      icon: 'mdi:cellphone-link',
+                      icon: DeviceIcon,
                     }],
                   })
                   if (registration !== undefined) done.push(registration)
